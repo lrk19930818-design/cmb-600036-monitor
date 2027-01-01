@@ -1,0 +1,45 @@
+name: cmb-monitor
+on:
+  schedule:
+    - cron: '*/10 1-7 * * 1-5'
+    - cron: '35 8 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run-monitor
+        id: run
+        run: |
+          rm -f alert.flag
+          if [ "${ github.event.schedule }" = "35 8 * * 1-5" ]; then export DAILY=1; fi
+          python3 monitor.py | tee out.txt
+          echo "flag=$(cat alert.flag 2>/dev/null || echo 0)" >> $GITHUB_OUTPUT
+      - name: notify
+        if: steps.run.outputs.flag == '1'
+        env:
+          WECOM: ${ secrets.WECOM_WEBHOOK }
+          FEISHU: ${ secrets.FEISHU_WEBHOOK }
+          GH_TOKEN: ${ secrets.GITHUB_TOKEN }
+        run: |
+          BODY=$(cat out.txt)
+          if [ -n "$WECOM" ]; then
+            curl -s -X POST "$WECOM" -H 'Content-Type: application/json' \
+              -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"$BODY\"}}"
+          elif [ -n "$FEISHU" ]; then
+            curl -s -X POST "$FEISHU" -H 'Content-Type: application/json' \
+              -d "{\"msg_type\":\"text\",\"content\":{\"text\":\"$BODY\"}}"
+          else
+            gh issue create --title "招行提醒 $(date '+%m-%d %H:%M')" --body "$BODY"
+          fi
+      - name: save-state
+        run: |
+          git config user.name "cmb-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || git commit -m "state $(date -u '+%F %H:%M')"
+          git push || true
